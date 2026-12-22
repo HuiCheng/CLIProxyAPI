@@ -1722,3 +1722,68 @@ func TestXAIWebsocketsExecuteStreamStopsOnBareErrorPayload(t *testing.T) {
 		t.Fatal("timed out waiting for bare upstream error")
 	}
 }
+
+func TestXAIWebsocketsCompactionTriggerOnFreshSessionEmptyContext(t *testing.T) {
+	exec := NewXAIWebsocketsExecutor(&config.Config{})
+	sessionID := t.Name()
+	t.Cleanup(func() { exec.CloseExecutionSession(sessionID) })
+
+	_, err := exec.ExecuteStream(context.Background(), &cliproxyauth.Auth{
+		Provider: "xai",
+		Attributes: map[string]string{
+			"api_key": "xai-key",
+		},
+	}, cliproxyexecutor.Request{
+		Model:   "grok-4.6",
+		Payload: []byte(`{"model":"grok-4.6","previous_response_id":"resp-prev","input":[{"type":"compaction_trigger"}]}`),
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatOpenAIResponse,
+		Metadata:     map[string]any{cliproxyexecutor.ExecutionSessionMetadataKey: sessionID},
+	})
+	if err == nil {
+		t.Fatal("ExecuteStream() error = nil, want empty compaction context")
+	}
+	statusErr, ok := err.(interface{ StatusCode() int })
+	if !ok || statusErr.StatusCode() != http.StatusBadRequest {
+		t.Fatalf("ExecuteStream() error = %T %v, want status 400", err, err)
+	}
+	if !strings.Contains(err.Error(), "xai websocket compaction context is empty") {
+		t.Fatalf("ExecuteStream() error = %q, want empty compaction context", err.Error())
+	}
+}
+
+func TestXAIWebsocketsCompactionTriggerAfterSessionCloseEmptyContext(t *testing.T) {
+	exec := NewXAIWebsocketsExecutor(&config.Config{})
+	oldID := t.Name() + "-old"
+	newID := t.Name() + "-new"
+	t.Cleanup(func() {
+		exec.CloseExecutionSession(oldID)
+		exec.CloseExecutionSession(newID)
+	})
+
+	state := getXAIWebsocketIDState(exec.idStore, oldID)
+	state.replaceTranscriptWithItems([]byte(`{"type":"message","id":"msg-1","role":"user","content":"hello"}`))
+	if len(gjson.ParseBytes(state.snapshotTranscriptInput()).Array()) != 1 {
+		t.Fatalf("setup transcript = %s, want one item", state.snapshotTranscriptInput())
+	}
+	exec.CloseExecutionSession(oldID)
+
+	_, err := exec.ExecuteStream(context.Background(), &cliproxyauth.Auth{
+		Provider: "xai",
+		Attributes: map[string]string{
+			"api_key": "xai-key",
+		},
+	}, cliproxyexecutor.Request{
+		Model:   "grok-4.6",
+		Payload: []byte(`{"model":"grok-4.6","previous_response_id":"resp-prev","input":[{"type":"compaction_trigger"}]}`),
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatOpenAIResponse,
+		Metadata:     map[string]any{cliproxyexecutor.ExecutionSessionMetadataKey: newID},
+	})
+	if err == nil {
+		t.Fatal("ExecuteStream() error = nil, want empty compaction context after session close")
+	}
+	if !strings.Contains(err.Error(), "xai websocket compaction context is empty") {
+		t.Fatalf("ExecuteStream() error = %q, want empty compaction context after session close", err.Error())
+	}
+}
